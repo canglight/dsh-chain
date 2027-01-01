@@ -2,6 +2,31 @@
 
 > 版本号含义：前两位是功能批次，末位是修补。**每个版本都写清楚改了什么，不做"仅版本号"的提交。**
 
+## 3.1.1 — 2027-01-01
+
+修掉 macOS / FreeBSD 上锁身份拿不到、整库不可用的问题，并去掉已失效的客户端 inject。不新增功能。感谢 @080831 的 [PR #3](https://github.com/canglight/dsh-chain/pull/3)。
+
+### 修复
+
+- **macOS / FreeBSD 上所有写入失败。** 跨进程锁的 `processStart` 原先只有 `win32` 与 `linux` / `android` 分支，darwin 落到最后一行直接抛 `LOCK_IDENTITY_UNAVAILABLE: unsupported platform darwin`。注入每轮变成「思维链存储异常」，`chain_append` 等写操作同样失败。macOS / FreeBSD 没有 `/proc`，现在用 `/bin/ps -o lstart= -p <pid>` 取进程创建时间；`LC_ALL=C` 与 `TZ=UTC` 固定输出，同一进程在一次启动内稳定，重启即变。失败、超时或空输出返回 `null`，与其它平台「拿不到返回 null」一致。对应 issue #2。
+- **去掉 `package.json` 里已失效的 `dsh.client.inject`。** 该项指向 `@deepseek-ai/dsh-client-runtime`，当前 DSH 已不再提供这个包。`inject` 只是预注册 slot 的信息边，删掉不影响 `conversation.view` 的注册。对应 issue #1。
+
+### 验证
+
+| 项 | 结果 |
+|---|---|
+| `tools/verify.mjs` | 含 darwin / freebsd 分支：源码断言 + 在有 `/bin/ps` 的环境下伪造平台后拿锁、写入、读回 |
+| 三处前缀一致 | 挂载 / 路由 / 前端均 `/chain-shared` |
+| `tools/test-import.mjs` | 10/10 |
+| 不支持的平台 | 伪造 `sunos` 仍抛 `unsupported platform`，不误放行 |
+
+### 说明
+
+- 改动面是 `lib/store.js`、`package.json`、版本号与自检，没有新增功能，也没有改任何工具签名。
+- **macOS 上装过 3.1.0 及更早版本的请升级到 3.1.1**；Windows / Linux / Android 行为不变。
+- `ps` 的 `lstart` 精度是秒。同一秒内 PID 被复用时，理论上可能撞上旧身份；日常桌面场景极少见。
+- 依赖没变。升级后需重启一次 DSH，`lib/` 的改动不热加载。
+
 ## 3.1.0 — 2026-12-03
 
 - **新增注入档位滑块。** 设置面板里的「注入段字符上限」从数字输入框改为滑块，位置等距、数值吸附到五档：4k / 8k / 12k / 24k / 48k。默认仍是 24000，没动。滑块下方写明「短 = 快，长 = 记得更多」与「太长会挤占上下文，建议按当前任务调」。

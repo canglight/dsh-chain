@@ -249,6 +249,74 @@ if (process.argv.includes('--smoke')) {
     assert.ok(text('lib/client.js').includes("id: 'dsh-chain-shared'"));
     return '挂载 / 路由 / fetch 统一为 /chain-shared；三处隔离保留';
   });
+  await check('版本号与 darwin/freebsd 锁身份', () => {
+    const pkg = JSON.parse(text('package.json'));
+    assert.equal(pkg.version, '3.1.1');
+    assert.ok(text('lib/client.js').includes("var VERSION = 'v3.1.1'"));
+    assert.ok(text('CHANGELOG.md').includes('## 3.1.1'));
+    assert.equal(pkg.dsh?.client?.inject, undefined);
+    const source = text('lib/store.js');
+    assert.match(source, /process\.platform === 'darwin' \|\| process\.platform === 'freebsd'/);
+    assert.match(source, /\/bin\/ps/);
+    assert.match(source, /lstart=/);
+    assert.match(source, /LC_ALL: 'C'/);
+    assert.match(source, /TZ: 'UTC'/);
+    // Windows 上没有 /bin/ps，只做源码断言；Unix 上再伪造平台，真正走一遍拿锁与写入。
+    if (!fs.existsSync('/bin/ps')) return '3.1.1；inject 已去掉；当前环境无 /bin/ps，跳过活锁探测';
+    const probe = platform => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-chain-plat-'));
+      try {
+        const code = `
+          import { pathToFileURL } from 'node:url';
+          Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
+          const store = await import(pathToFileURL(${JSON.stringify(path.join(root, 'lib', 'store.js'))}));
+          const locked = store.withStoreLock(() => 'ok');
+          const rec = store.appendChain({ judgement: ${JSON.stringify(platform + ' lock')}, evidence: ['verify'], conclusion: 'ok' });
+          const loaded = store.loadAll();
+          if (locked !== 'ok' || !rec?.id || loaded.entries.length !== 1 || loaded.error) {
+            throw new Error(${JSON.stringify(platform)} + ' lock/write failed: ' + (loaded.error || loaded.entries.length));
+          }
+          process.stdout.write(rec.id);
+        `;
+        const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+          env: { ...process.env, HOME: home, USERPROFILE: home, DSH_CHAIN_SEMANTIC: '0' },
+          encoding: 'utf8', windowsHide: true, timeout: 15000,
+        });
+        assert.equal(result.status, 0, result.stderr || result.stdout || platform + ' 探测失败');
+        return result.stdout.trim();
+      } finally {
+        const resolved = path.resolve(home), base = path.resolve(os.tmpdir());
+        assert.equal(path.dirname(resolved), base);
+        assert.ok(path.basename(resolved).startsWith('dsh-chain-plat-'));
+        fs.rmSync(resolved, { recursive: true, force: true });
+      }
+    };
+    const darwinId = probe('darwin');
+    const freebsdId = probe('freebsd');
+    const sunosHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-chain-plat-'));
+    try {
+      const code = `
+        import { pathToFileURL } from 'node:url';
+        Object.defineProperty(process, 'platform', { value: 'sunos' });
+        const store = await import(pathToFileURL(${JSON.stringify(path.join(root, 'lib', 'store.js'))}));
+        try { store.withStoreLock(() => 'ok'); throw new Error('sunos unexpectedly acquired the lock'); }
+        catch (error) {
+          if (error?.code !== 'LOCK_IDENTITY_UNAVAILABLE' || !String(error.message).includes('unsupported platform sunos')) throw error;
+        }
+      `;
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+        env: { ...process.env, HOME: sunosHome, USERPROFILE: sunosHome, DSH_CHAIN_SEMANTIC: '0' },
+        encoding: 'utf8', windowsHide: true, timeout: 15000,
+      });
+      assert.equal(result.status, 0, result.stderr || result.stdout || 'sunos 探测失败');
+    } finally {
+      const resolved = path.resolve(sunosHome), base = path.resolve(os.tmpdir());
+      assert.equal(path.dirname(resolved), base);
+      assert.ok(path.basename(resolved).startsWith('dsh-chain-plat-'));
+      fs.rmSync(resolved, { recursive: true, force: true });
+    }
+    return 'darwin ' + darwinId + ' / freebsd ' + freebsdId + '；sunos 仍拒绝';
+  });
   let temporary;
   await check('临时 HOME 冒烟', () => {
     temporary=fs.mkdtempSync(path.join(os.tmpdir(),'dsh-chain-verify-'));
